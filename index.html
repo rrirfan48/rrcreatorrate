@@ -613,8 +613,8 @@
   "use strict";
   // Niche / region adjustments applied to the follower-tier market anchors.
   var NICHES = {
-    ai:       { label:"AI & Tech",     mult:1.12 },
-    crypto:   { label:"Crypto / Web3", mult:1.22 },
+    ai:       { label:"AI & Tech",     mult:1.16 },
+    crypto:   { label:"Crypto / Web3", mult:1.13 },
     finance:  { label:"Finance",       mult:1.18 },
     business: { label:"Business",      mult:1.05 },
     gaming:   { label:"Gaming",        mult:0.88 },
@@ -655,17 +655,27 @@
     else { i = 0; while (f > a[i+1][0]) i++; }
     var t = Math.log(f / a[i][0]) / Math.log(a[i+1][0] / a[i][0]);
     var price = a[i][1] * Math.pow(a[i+1][1] / a[i][1], t);
-    return Math.max(10, Math.min(9000, price));
+    // Clamps sit outside the reachable input range on purpose: a flat
+    // base while the views-reach factor still moves would make the
+    // price dip as followers grow (caught at under ~500 followers).
+    return Math.max(0.25, Math.min(30000, price));
   }
   // Views-per-follower vs typical reach of about 5–9% (midpoint 7%):
-  // a power law, (ratio / 7%)^0.35, capped at x0.30–x2.00. The 0.35
-  // exponent is deliberately below the base curve's elasticity
-  // (~0.41–0.74), so at fixed views a bigger follower count can never
-  // price lower than a smaller one — random-input testing caught the
-  // old steeper downside slope doing exactly that around 50–100K.
+  // a power law, (ratio / 7%)^0.15, capped at x0.45–x1.60. The
+  // exponent is deliberately small, and combined with the absolute-
+  // views factor below (exponent 0.23) the total views elasticity is
+  // 0.38 — so at fixed followers, doubling average views raises the
+  // rate by about 30% while reach is still building, and by about
+  // 11% once it has saturated. A post's price is part fixed creation
+  // and audience value, part reach, so it must never double just
+  // because views doubled (the old 0.35 + linear-reach + linear-cap
+  // stack did exactly that: 13.2K followers, crypto, 5% engagement
+  // priced $75 at 500 views and $145 at 1,000). 0.15 is also below
+  // the base curve's elasticity (~0.41–0.74), so at fixed views a
+  // bigger follower count can never price lower than a smaller one.
   function ratioFactor(ratio){
-    if (!(ratio > 0)) return 0.30;
-    return Math.max(0.30, Math.min(2.00, Math.pow(ratio / 0.07, 0.35)));
+    if (!(ratio > 0)) return 0.45;
+    return Math.max(0.45, Math.min(1.60, Math.pow(ratio / 0.07, 0.15)));
   }
   // Engagement vs the 2% baseline, with hard diminishing returns:
   // each point up to 5% adds 5%, above 5% each point adds only 0.8%
@@ -676,13 +686,14 @@
     if (eng <= 5) return Math.max(0.85, 1 + (eng - 2) * 0.05);
     return Math.min(1.19, 1.15 + (eng - 5) * 0.008);
   }
-  // Absolute reach: under ~1,500 average views a post simply reaches
+  // Absolute reach: under ~2,500 average views a post simply reaches
   // few buyers, whatever the follower count or engagement % says, so
-  // the rate scales down with actual views (x0.63 at 400 views) and
-  // reaches full value at 1,500+. Unknown views are not penalised.
+  // the rate scales down with actual views — but sublinearly,
+  // (views / 2,500)^0.23: x0.66 at 400 views, x0.81 at 1,000, x0.95
+  // at 2,000, full value at 2,500+. Unknown views are not penalised.
   function reachFactor(views, viewsKnown){
-    if (!viewsKnown || views >= 1500) return 1;
-    return 0.50 + 0.50 * (views / 1500);
+    if (!viewsKnown || views >= 2500) return 1;
+    return Math.pow(views / 2500, 0.23);
   }
   var ADDONS = [
     { name:"Pin for 7 days",        desc:"Pinned to your profile for a week",        pct:0.35 },
@@ -1085,21 +1096,24 @@
     var adj = Math.max(0.20, Math.min(2.20, adjRaw));
     var postRaw = base * adj;
     // Views guardrails (random-input testing): brands pay for views
-    // actually seen, so the recommended post price is kept inside a
-    // sane band per 1,000 average views — at most ~$150/1K (a huge
-    // follower count with tiny views cannot charge mid-tier prices)
-    // and at least ~$20/1K, tapering gently above 25K views where
-    // per-view prices naturally fall (a small account averaging
-    // viral views is not priced like its follower count). The floor
-    // lift is itself capped at 3x the follower-based estimate:
-    // fresh random retesting showed views alone (a viral outlier, or
-    // total 28-day impressions typed in by mistake) could otherwise
-    // price a 10K account at $13,830 a post, 63x its follower tier.
-    // The only other exception is a $5 minimum post price, which
-    // pushes the per-1K figure above the band under ~33 views.
-    var cpmCapPrice = inp.views > 0 ? Math.max(5, inp.views / 1000 * 150) : Infinity;
+    // actually seen, so a huge follower count with tiny views cannot
+    // charge mid-tier prices (cap) and a small account averaging
+    // viral views is not priced like its follower count (floor).
+    // Both bounds grow sublinearly with views — a fixed creation
+    // value plus (views/1K)^0.4 — never linearly: the old linear
+    // $150-per-1K cap was half of the doubling bug (it bound at 500
+    // views and released at 1,000), and the old linear $20-per-1K
+    // floor doubled the price whenever views doubled in viral
+    // territory. With exponent 0.4, doubling views raises either
+    // bound by at most ~32%. The floor lift is itself capped at 3x
+    // the follower-based estimate, so views alone (a viral outlier,
+    // or total 28-day impressions typed in by mistake) cannot price
+    // a small account at many times its follower tier. The only
+    // other exception is a $5 minimum post price.
+    var cpmCapPrice = inp.views > 0
+      ? 40 + 190 * Math.pow(inp.views / 1000, 0.4) + 0.10 * base : Infinity;
     var cpmFloorPrice = inp.views > 0
-      ? inp.views / 1000 * 20 * Math.min(1, Math.pow(25000 / inp.views, 0.10)) : 0;
+      ? 65 * Math.pow(inp.views / 1000, 0.4) : 0;
     var postRec = Math.min(
       Math.max(postRaw, Math.min(cpmFloorPrice, postRaw * 3), 5), cpmCapPrice);
     var guardrail = !(hasEstimate && inp.views > 0) ? null
@@ -1311,9 +1325,9 @@
                  inp.eng >= 1.5 ? "Engagement around the 2% baseline" :
                                   "Low engagement pulls your rate down");
     }
-    if (inp.views > 0 && inp.views < 1500) chips.push("Under ~1,500 average views, rates scale down with actual reach — brands pay for views seen");
+    if (inp.views > 0 && inp.views < 2500) chips.push("Under ~2,500 average views, rates scale down gently with actual reach — brands pay for views seen, but doubling views raises the rate by roughly 30%, never double");
     if (inp.followers > 0 && inp.views > inp.followers) chips.push("Average views are higher than your follower count — check this is views per post, not total impressions. The rate follows your views");
-    if (c.guardrail === "cap") chips.push("Priced by views seen: capped at about $150 per 1,000 average views, so follower count alone cannot inflate the rate");
+    if (c.guardrail === "cap") chips.push("Priced by views seen: capped by a bound that grows slower than views (fixed creation value plus sublinear reach value), so follower count alone cannot inflate the rate and doubling views never doubles the cap");
     if (c.guardrail === "floor") chips.push("Priced by views seen: lifted to about $" + Math.round(c.cpm) + " per 1,000 average views, so strong reach is not undersold");
     if (c.hasEstimate && !inp.nicheKey) chips.push("Pick your niche — it moves the rate");
     if (c.hasEstimate && !inp.regionKey) chips.push("Pick your audience region — US/EU audiences pay more");
@@ -1351,14 +1365,17 @@
     if (!c.hasEstimate){
       lines.push("<p class='calc'>Your rate appears here once you enter your <b>followers</b> and <b>average views</b>.</p>");
       lines.push("<p>" + bench + " It then adjusts for views reach (typical is 5–9% of " +
-        "followers), actual views (under ~1,500 average views the rate scales down with " +
-        "reach), engagement vs a 2% baseline (above ~5% it barely lifts the rate), niche " +
-        "and audience region — every factor capped, so no single input can explode the " +
-        "price. A final guardrail keeps the post price inside about $20–$150 per 1,000 " +
-        "average views (the $20 end tapers gently above 25K views, and views alone can " +
-        "lift the price at most about 3× the follower-based estimate), so neither a huge " +
-        "follower count with tiny views nor a small account with viral views prices " +
-        "absurdly. Formats scale from the " +
+        "followers), actual views (under ~2,500 average views the rate scales down gently " +
+        "with reach), engagement vs a 2% baseline (above ~5% it barely lifts the rate), " +
+        "niche and audience region — every factor capped, so no single input can explode " +
+        "the price. Views move the rate sublinearly on purpose: a post's price is part " +
+        "fixed creation and audience value, part reach, so doubling your average views " +
+        "raises the rate by roughly 30% while reach is building (less once it saturates), " +
+        "never double. A final guardrail bounds the price by views actually seen — a cap " +
+        "and a floor that both grow slower than views — so neither a huge follower count " +
+        "with tiny views nor a small account with viral views prices absurdly, and views " +
+        "alone can lift the price at most about 3× the follower-based estimate. Formats " +
+        "scale from the " +
         "post rate: quote post ×0.70, demo video ×1.45, article ×1.75, thread ×1.85 — a " +
         "thread is priced highest because 5–8 posts of research and writing is more work " +
         "than one short demo, and a long-form article sits just under it.</p>");
@@ -1379,7 +1396,7 @@
       " × <b>" + c.region.mult.toFixed(2) + "</b> audience" +
       (Math.abs(c.adj - c.adjRaw) > 0.001 ? " (combined adjustment capped at ×" + c.adj.toFixed(2) + ")" : "") +
       (c.guardrail === "cap"
-        ? ", then capped by views seen at about $150 per 1,000 average views"
+        ? ", then capped by views seen (the cap grows slower than views, so it never jumps)"
         : c.guardrail === "floor"
           ? ", then lifted by views seen to about $" + Math.round(c.cpm) + " per 1,000 average views"
           : "") +
@@ -1390,12 +1407,12 @@
       fmtShort(c.followersUsed) + " followers.");
     why.push(c.ratioKnown
       ? "<b>Views reach ×" + c.ratioFactor.toFixed(2) + "</b> — your average views are " +
-        trim(c.ratio*100) + "% of followers; typical reach is 5–9%, and the factor follows (reach ÷ 7%)^0.35, capped at ×0.30–×2.00."
+        trim(c.ratio*100) + "% of followers; typical reach is 5–9%, and the factor follows (reach ÷ 7%)^0.15, capped at ×0.45–×1.60 — deliberately gentle, so doubling views lifts the rate by roughly 30% at most, never double."
       : "<b>Views reach ×1.00</b> — add both followers and average views to measure your reach against the typical 5–9%.");
     if (inp.views > 0){
       why.push("<b>Actual views ×" + c.reachFactor.toFixed(2) + "</b> — " +
-        (inp.views < 1500
-          ? "at " + fmtInt(inp.views) + " average views a post reaches few buyers, so the rate scales down with reach until ~1,500 views."
+        (inp.views < 2500
+          ? "at " + fmtInt(inp.views) + " average views a post reaches few buyers, so the rate scales down gently with reach until ~2,500 views (sublinearly — doubling views never doubles the rate)."
           : fmtInt(inp.views) + " average views is enough reach for the full rate."));
     }
     why.push(inp.engGiven
@@ -1415,12 +1432,12 @@
       "matches the observed market range around the median. Formats scale from the post " +
       "rate: quote post ×0.70, demo video ×1.45, article ×1.75, thread ×1.85 (thread " +
       "above video — more research and writing; article just under thread). Figures are " +
-      "rounded to $1 steps under $100, $5 under $1,000 and $10 above that, and the " +
-      "recommended post price is kept inside about $20–$150 per 1,000 average views " +
-      "(tapering at the low end above 25K views; views alone can lift it at most about 3× " +
+      "rounded to $1 steps under $100, $5 under $1,000 and $10 above that. A guardrail " +
+      "bounds the recommended post price by views actually seen — a cap and a floor that " +
+      "both grow slower than views (fixed creation value plus sublinear reach value), so " +
+      "the price moves smoothly with no jumps; views alone can lift it at most about 3× " +
       "the follower-based estimate, so a viral outlier or total impressions typed in " +
-      "by mistake cannot explode it; a $5 minimum post price is the only other " +
-      "exception, for accounts averaging under ~33 views).</p>");
+      "by mistake cannot explode it, and a $5 minimum post price covers tiny accounts.</p>");
     lines.push("<p><b>Confidence: " + c.confidence + ".</b> " +
       (c.missing.length
         ? "Still missing: " + c.missing.join(", ") + " — each one you add makes the estimate sharper."
